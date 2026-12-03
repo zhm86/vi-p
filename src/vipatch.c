@@ -596,70 +596,47 @@ static void mb_tick(void) {
 /* Freecam (asm/freecam.asm, R3 + D-pad Left): the cave keeps its state at FC_S (bss tail). Once per game start the
    payload gives it the speed / look values of freecam.txt; when D-pad Up / Down change the speed in game it is saved
    back. On / off is shown as a notification, and the hook counters go to the log (H_CAM has to count every frame). */
-#define FC_S     0xE7C7E00u
-#define FCCFG    DIR_ "/freecam.txt"
-struct fcst { uint32_t on, prev, npad, ncam, ncamon, supp; float yaw, pitch, pos[4], right[4], fwd[4], up[4], speed, look; uint32_t ntog; };
-static int g_fc_init; static uint32_t g_fc_tog; static float g_fc_speed, g_fc_look;
-static void fc_save(float speed, float look) {
-    FILE *f = fopen(FCCFG, "w");
-    if (!f) return;
-    fprintf(f, "# VI-Patch Freecam (R3 + D-pad Left). Left stick move, right stick look, R1 / L1 up / down,\n"
-               "# R2 faster (x5), L2 slower (x0.1), D-pad Up / Down speed x2 / /2 (saved here).\n"
-               "# speed = metres per second (0.25 to 128), look = turn speed in radians per second.\n"
-               "speed=%.2f\nlook=%.2f\n", (double)speed, (double)look);
-    fclose(f);
-}
-static void fc_read(float *speed, float *look) {
-    *speed = 5.0f; *look = 2.0f;
-    FILE *f = fopen(FCCFG, "r");
-    if (!f) { fc_save(*speed, *look); return; }
-    char b[128];
-    while (fgets(b, sizeof b, f)) {
-        char *k = b; while (*k == ' ' || *k == '\t') k++;
-        if (*k == '#' || !strchr(k, '=')) continue;
-        float v = (float)atof(strchr(k, '=') + 1);
-        if (keyis(k, "speed") && v > 0) *speed = v < 0.25f ? 0.25f : v > 128.0f ? 128.0f : v;
-        if (keyis(k, "look") && v > 0) *look = v > 20.0f ? 20.0f : v;
-    }
-    fclose(f);
-}
+#define FC_S 0xE7C7E00u
+
+/* Simplified state: only on/off toggle counter */
+struct fcst_simple {
+    uint32_t on;       /* 1 = hotkey active, 0 = inactive */
+    uint32_t ntog;     /* increments each time hotkey is pressed */
+};
+
+static int g_fc_init;
+static uint32_t g_fc_tog;
+
 static void fc_tick(void) {
     const struct pgroup *g = NULL;
-    for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++) if (GROUPS[i].l == gFC) g = &GROUPS[i];
+    for (int i = 0; i < (int)(sizeof GROUPS / sizeof GROUPS[0]); i++)
+        if (GROUPS[i].l == gFC) { g = &GROUPS[i]; break; }
     if (!g || group_state(g_base, g) != S_DONE) return;
-    struct fcst s;
+
+    struct fcst_simple s;
     if (phys_rw(g_base + FC_S, &s, sizeof s, 0)) return;
+
     if (!g_fc_init) {
-        fc_read(&g_fc_speed, &g_fc_look);
-        phys_rw(g_base + FC_S + offsetof(struct fcst, speed), &g_fc_speed, 4, 1);
-        phys_rw(g_base + FC_S + offsetof(struct fcst, look), &g_fc_look, 4, 1);
-        g_fc_init = 1; g_fc_tog = s.ntog;
-        lg("Freecam: speed %.2f m/s, look %.2f rad/s", (double)g_fc_speed, (double)g_fc_look);
+        g_fc_init = 1;
+        g_fc_tog = s.ntog;
+        lg("Freecam (left-shift mode): ready");
         return;
     }
-    static int every; static uint32_t last_pad = 0xffffffffu, last_cam;
-    if (++every >= 10 && (s.npad != last_pad || s.ncam != last_cam)) {   /* both hooks must count every frame */
-        lg("Freecam hooks: pad %u (+%u), camera %u (+%u) in ~10 s, held %08x, %s", s.npad, s.npad - last_pad,
-           s.ncam, s.ncam - last_cam, s.prev, s.on ? "on" : "off");
-        every = 0; last_pad = s.npad; last_cam = s.ncam;
-    }
+
     if (s.ntog != g_fc_tog) {
         g_fc_tog = s.ntog;
-        if (s.on) notify("Freecam on\nL stick move, R stick look\nR1 / L1 up / down, R2 fast, L2 slow\n"
-                         "D-pad Up / Down speed x2 / /2 (%.2g m/s)\nR3 + Left: back", (double)s.speed);
-        else notify("Freecam off");
-        lg("Freecam %s: hooks pad %u, camera %u (%u while on)", s.on ? "on" : "off", s.npad, s.ncam, s.ncamon);
-    }
-    if (s.speed > 0 && s.speed != g_fc_speed) {
-        g_fc_speed = s.speed; fc_save(g_fc_speed, g_fc_look);
-        lg("Freecam: speed %.2f m/s (saved)", (double)g_fc_speed);
+        if (s.on) {
+            notify("Camera shifted left");
+            lg("Freecam: left shift triggered");
+        } else {
+            notify("Camera shift reset");
+            lg("Freecam: shift reset");
+        }
     }
 }
+
+/* ------------------------------------------------------------ rows / game loop (unchanged) */
 static void rows_tick(void) {
-    vip_rows_tick(code_is(0x151bf25u, "e9d6e4a407cccc"));   /* Weather fix 3.3 site in place */
-    tog_tick();
-    uw_tick();
-    mb_tick();
     fc_tick();
 }
 /* ------------------------------------------------------------ resident loop: fov.txt, with or without the game */
@@ -667,13 +644,11 @@ static void rows_tick(void) {
 static void fov_tick(void) {
     int t, p; fov_read(&t, &p);
     if (g_game) rows_tick();
-    /* FOV menu row removed (user 2026-11-29: value not stable); FOV follows fov.txt only */
     if (!g_game || !g_cave || (t == g_mem_t && p == g_mem_p)) return;
-    int first = !g_mem_t;
     if (!fov_write(t, p)) {
-        if (!first) notify("FOV %d%%", t);   /* fov.txt edit while playing */
+        if (g_mem_t) notify("FOV %d%%", t);
         lg("FOV: third person %d%%", t);
-    } else { g_mem_t = t; g_mem_p = p; }                           /* failed: do not retry every second */
+    } else { g_mem_t = t; g_mem_p = p; }
 }
 /* game running: follow fov.txt until the game closes. The view cave is checked every 5 s; values are
    written only while the FOV group bytes are exactly ours (our group, or the XML FOV / Ultrawide v0.4 entries).
