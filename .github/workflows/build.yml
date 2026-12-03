@@ -1,0 +1,61 @@
+name: Build VI-Patch
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '**.txt'
+  pull_request:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+      - '**.txt'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      PS5_PAYLOAD_SDK: ${{ github.workspace }}/ps5-payload-sdk
+
+    steps:
+      - name: Checkout VI-Patch
+        uses: actions/checkout@v4
+        with:
+          path: vi-patch
+
+      - name: Download prebuilt PS5 Payload SDK
+        run: |
+          wget -q https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
+          sudo unzip -q ps5-payload-sdk.zip -d /opt
+          # 确保路径与 PS5_PAYLOAD_SDK 一致
+          ln -s /opt/ps5-payload-sdk "$PS5_PAYLOAD_SDK"
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xxd \
+            python3 \
+            python3-pyelftools
+
+      - name: Verify SDK
+        run: |
+          test -f "$PS5_PAYLOAD_SDK/toolchain/prospero.mk"
+
+      - name: Build VI-Patch
+        working-directory: vi-patch
+        run: |
+          make -C src clean || true
+          make -C src
+
+      - name: Upload ELF artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vi-patch-elfs
+          path: |
+            vi-patch/src/vi-patch.elf
+            vi-patch/src/vi-patch-private.elf
+          if-no-files-found: error
